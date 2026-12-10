@@ -5,13 +5,17 @@ import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 try { execFileSync('rg', ['--version'], { stdio: 'pipe' }) } catch { throw new Error('Install ripgrep (rg) before running the desktop benchmark; LVCE uses it for file search') }
+// Zed has no inspector: it is driven on a private Xvfb display through X11 input and captured frames.
+for (const [tool, args] of [['Xvfb', ['-help']], ['xdotool', ['version']], ['xclip', ['-version']], ['ffmpeg', ['-version']]] as const) {
+  try { execFileSync(tool, args, { stdio: 'pipe' }) } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`Install ${tool} before running the Zed benchmark`) }
+}
 
 await mkdir('.tmp/apps', { recursive: true })
 const editors = JSON.parse(await readFile('config/editors.lock.json', 'utf8'))
 for (const editor of editors) {
   const archive = `.tmp/apps/${editor.archive}`
   if (!existsSync(archive)) {
-    const response = await fetch(editor.url, { signal: AbortSignal.timeout(180000) })
+    const response = await fetch(editor.url, { signal: AbortSignal.timeout(600000) })
     if (!response.ok) throw new Error(`Download ${editor.id}: ${response.status}`)
     await writeFile(archive, Buffer.from(await response.arrayBuffer()))
   }
