@@ -31,7 +31,7 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm test
   benchmark:
-    name: Desktop search benchmark (four editors)
+    name: Desktop search benchmark (five editors)
     needs: check
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -47,13 +47,13 @@ jobs:
           key: modules-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json', '.nvmrc') }}
       - run: npm ci
         if: steps.modules.outputs.cache-hit != 'true'
-      - run: sudo apt-get update && sudo apt-get install -y xvfb ripgrep libgtk-3-0 libnss3 libasound2t64 libgbm1
+      - run: sudo apt-get update && sudo apt-get install -y xvfb ripgrep libgtk-3-0 libnss3 libasound2t64 libgbm1 xdotool xclip ffmpeg mesa-vulkan-drivers libvulkan1 libxkbcommon-x11-0
       - uses: actions/cache@v4
         with:
           path: .tmp/apps
           key: editors-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('config/editors.lock.json') }}
       - run: npm run setup
-      - name: Benchmark all four editors
+      - name: Benchmark all five editors
         run: xvfb-run -a npm run benchmark -- --repeats ${{ github.event_name == 'pull_request' && '1' || '5' }}
       - run: npm run report
       - uses: actions/upload-artifact@v4

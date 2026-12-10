@@ -1,1 +1,1 @@
-{"name":"@search-benchmark/benchmark","private":true,"type":"module","dependencies":{"ws":"^8.22.0"}}
+{"name":"@search-benchmark/benchmark","private":true,"type":"module","dependencies":{"@tesseract.js-data/eng":"^1.0.0","tesseract.js":"^7.0.0","ws":"^8.22.0"}}

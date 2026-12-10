@@ -185,6 +185,6 @@ export async function launch(editor: Editor, profile: boolean, logPath: string, 
     await page.bringToFront()
     await page.evaluate(() => window.focus())
     if (editor.id === 'atom') await page.locator('atom-workspace').click({ position: { x: 600, y: 400 } })
-    return { root, editorId: editor.id, browser, page, main, profileCapabilities: profileCapabilities[editor.id], close, inspectorUrls: () => [...new Set([...output.matchAll(/Debugger listening on (ws:\/\/[^\s]+)/g)].map(match => match[1]))] }
+    return { root, editorId: editor.id, pid: child.pid!, executable: resolve(`.tmp/apps/${editor.id}/${editor.binary}`), browser, page, main, profileCapabilities: profileCapabilities[editor.id], close, inspectorUrls: () => [...new Set([...output.matchAll(/Debugger listening on (ws:\/\/[^\s]+)/g)].map(match => match[1]))] }
   } catch (error) { await close(); throw error }
 }
