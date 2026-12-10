@@ -24,20 +24,20 @@ export function renderCpuBreakdown(report: any): string {
   const maximum = Math.max(1, ...rows.map((row: any) => row.groups.reduce((sum: number, value: number) => sum + value, 0)))
   const height = 50 + rows.length * 55
   const bars = rows.map((row: any, i: number) => {
-    let x = 150
+    let x = 170
     const y = 30 + i * 55
-    if (!row.passed.length) return `<text x="0" y="${y + 20}" fill="currentColor">${escapeHtml(row.editor.name)}</text><text x="150" y="${y + 20}" fill="currentColor">${row.trials.length ? 'Unavailable' : 'Not measured'}</text>`
+    if (!row.passed.length) return `<text x="0" y="${y + 20}" fill="currentColor">${escapeHtml(row.editor.name)}</text><text x="170" y="${y + 20}" fill="currentColor">${row.trials.length ? 'Unavailable' : 'Not measured'}</text>`
     const segments = row.groups.map((value: number, index: number) => {
-      const width = value / maximum * 350
+      const width = value / maximum * 700
       const rect = width > 0 ? `<rect x="${x}" y="${y}" width="${Math.max(1, width)}" height="28" fill="${cpuGroups[index].color}"><title>${cpuGroups[index].title}: ${value.toFixed(0)} ms</title></rect>` : ''
       x += width
       return rect
     }).join('')
     return `<text x="0" y="${y + 20}" fill="currentColor">${escapeHtml(row.editor.name)}</text>${segments}<text x="${x + 10}" y="${y + 20}" fill="currentColor">${row.groups.reduce((sum: number, value: number) => sum + value, 0).toFixed(0)} ms</text>`
   }).join('')
-  const legend = cpuGroups.map((group, index) => `<rect x="${150 + index * 120}" y="4" width="12" height="12" fill="${group.color}"/><text x="${167 + index * 120}" y="15" fill="currentColor" font-size="13">${group.title}</text>`).join('')
+  const legend = cpuGroups.map((group, index) => `<rect x="${170 + index * 120}" y="4" width="12" height="12" fill="${group.color}"/><text x="${187 + index * 120}" y="15" fill="currentColor" font-size="13">${group.title}</text>`).join('')
   const table = `<div class="table-scroll"><table><thead><tr><th>Editor</th><th>Samples</th><th>Total</th>${cpuGroups.map(group => `<th>${group.title}</th>`).join('')}${Object.values(cpuCategoryLabels).map(label => `<th>${escapeHtml(label)}</th>`).join('')}<th>Window</th></tr></thead><tbody>${rows.map((row: any) => `<tr><td>${escapeHtml(row.editor.name)}</td>${row.passed.length ? `<td>${row.passed.length}</td><td>${row.total.toFixed(0)}</td>${row.groups.map((value: number) => `<td>${value.toFixed(0)}</td>`).join('')}${row.categories.map((value: number) => `<td>${value.toFixed(0)}</td>`).join('')}<td>${row.wall.toFixed(0)}</td>` : `<td colspan="${4 + cpuGroups.length + Object.keys(cpuCategoryLabels).length - 1}">${row.trials.length ? 'Unavailable' : 'Not measured'}</td>`}</tr>`).join('')}</tbody></table></div>`
-  return `<section class="cpu-breakdown"><h2>Where does search CPU go?</h2><p>Median user+system CPU milliseconds per search across every process in the editor's process tree, from query input until the tree is quiet again (so background ripgrep work after the first visible result is included). Bars stack per-group medians; table values are per-column medians in ms. ${cpuGroups.map(group => `<strong>${group.title}</strong>: ${escapeHtml(group.description)}.`).join(' ')}</p><div class="chart-scroll"><svg viewBox="0 0 640 ${height}" role="img" aria-label="Search CPU by process group">${legend}${bars}</svg></div>${table}</section>`
+  return `<section class="cpu-breakdown"><h2>Where does search CPU go?</h2><p>Median user+system CPU milliseconds per search across every process in the editor's process tree, from query input until the tree is quiet again (so background ripgrep work after the first visible result is included). Bars stack per-group medians; table values are per-column medians in ms. ${cpuGroups.map(group => `<strong>${group.title}</strong>: ${escapeHtml(group.description)}.`).join(' ')}</p><div class="chart-scroll"><svg viewBox="0 0 1000 ${height}" role="img" aria-label="Search CPU by process group">${legend}${bars}</svg></div>${table}</section>`
 }
 export function render(report: any): string {
   const metrics = [
