@@ -27,11 +27,15 @@ for (const { expectedPath } of queries) {
 await mkdir('results', { recursive: true })
 // Zed has no DOM or V8 inspector: it supports screen-observed latency and process CPU only.
 const modesFor = (id: string) => id === 'zed' ? ['latency', 'cpu'] : modes
+// Repeating the identical query can be served without searching again (Theia
+// completes it without running ripgrep), so the CPU pass warms up with the other query.
+const firstSearch = (mode: string, query: string, expectedPath: string) => mode === 'cpu' ? queries.find(item => item.query !== query)! : { query, expectedPath }
 const runZedTrial = async (editor: Editor, mode: string, key: string, query: string, expectedPath: string, trial: any) => {
   const app = await launchZed(editor, `results/${key}.log`)
   try {
     trial.startup = { idleMilliseconds: app.readiness }
-    trial.sample = await app.search(query, expectedPath)
+    const first = firstSearch(mode, query, expectedPath)
+    trial.sample = await app.search(first.query, first.expectedPath)
     if (mode === 'cpu') {
       trial.readiness = { editor: editor.id, idleMilliseconds: await waitForIdle(app.pid, 30000) }
       const measured = await measureProcessCpu(app.pid, editor.id, [app.executable], () => app.search(query, expectedPath))
@@ -65,7 +69,8 @@ for (let repeat = 0; repeat < repeats; repeat++) {
     }
     try {
       app = await launch(editor, mode === 'profile', `results/${key}.log`, editor.id === 'cursor' ? 60000 : 30000)
-      trial.sample = await search(app.page, editor.id, query, expectedPath)
+      const first = firstSearch(mode, query, expectedPath)
+      trial.sample = await search(app.page, editor.id, first.query, first.expectedPath)
       if (mode !== 'paint' && !['vscode', 'cursor', 'theia'].includes(editor.id)) await app.page.keyboard.press('Escape')
       trial.readiness = await settleTargets(app.browser, editor.id, app.main)
       if (mode === 'profile') trial.profile = await profileWorkload(app, `results/${key}`, () => search(app!.page, editor.id, query, expectedPath))

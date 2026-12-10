@@ -26,7 +26,7 @@ The comparison uses the same tracked source tree and literal queries with each e
 
 ### Process CPU: native, Node.js, and frontend
 
-The `cpu` pass runs after a warmup search. Every 20 ms it reads Linux `/proc` user+system CPU for every process in the editor's process tree, from query input until the tree uses at most 50 ms of CPU in a 500 ms window (so ripgrep work that continues after the first visible result is included). A tree that does not become quiet within 20 seconds fails the trial. Processes are classified from their command line and environment:
+The `cpu` pass runs after a warmup search for the other benchmark query, because repeating an identical query can be answered without searching again (Theia does not rerun ripgrep for it). Every 20 ms it reads Linux `/proc` user+system CPU for every process in the editor's process tree, from query input until the tree uses at most 50 ms of CPU in a 500 ms window (so ripgrep work that continues after the first visible result is included). A tree that does not become quiet within 20 seconds fails the trial. Processes are classified from their command line and environment:
 
 - Native: ripgrep and other native child processes, native editors (Zed), and Chromium GPU, network, storage, and zygote processes.
 - Node.js: Electron main, Electron utility processes running Node.js (extension host, search process, shared process), and `ELECTRON_RUN_AS_NODE` or `node` child processes such as Theia's backend. Electron main also runs Chromium browser-process code on the same thread.
