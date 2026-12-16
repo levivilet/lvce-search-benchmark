@@ -33,6 +33,9 @@ export function parseStat(text: string): ProcessStat {
 // space-joined string instead of NUL-separated arguments.
 const argValue = (argv: string[], name: string) => argv.join(' ').match(new RegExp(`(?:^|\\s)${name}=(\\S+)`))?.[1]
 
+// Native (non-Electron) editors and their main executable names.
+const nativeEditorExecutables: Record<string, RegExp> = { zed: /^zed/, rscode: /^rscode$/ }
+
 export function classifyProcess(identity: ProcessIdentity, editor: string): { category: Category; role: string } {
   const { argv, comm, runAsNode } = identity
   const exe = basename(identity.exe || argv[0] || comm)
@@ -46,8 +49,11 @@ export function classifyProcess(identity: ProcessIdentity, editor: string): { ca
   if (type) return { category: 'chromium', role: type }
   if (/crashpad/i.test(exe) || /crashpad/i.test(comm)) return { category: 'chromium', role: 'crashpad' }
   if (runAsNode || ['node', 'nodejs'].includes(exe)) return { category: 'node', role: 'node child' }
-  if (editor === 'zed' && /^zed/.test(exe)) return { category: 'native-editor', role: 'zed' }
-  if (editor !== 'zed' && identity.isApplication) return { category: 'main', role: 'electron main' }
+  const native = nativeEditorExecutables[editor]
+  if (native?.test(exe)) return { category: 'native-editor', role: editor }
+  // RSCode runs VS Code's unchanged extension host on its bundled Bun JavaScript runtime.
+  if (editor === 'rscode' && exe === 'bun') return { category: 'node', role: 'bun extension host' }
+  if (!native && identity.isApplication) return { category: 'main', role: 'electron main' }
   return { category: 'other', role: comm }
 }
 

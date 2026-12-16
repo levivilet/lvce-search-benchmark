@@ -7,7 +7,7 @@ import { profileWorkload } from './profiles.ts'
 import { measureRenderingWorkload } from './rendering.ts'
 import { collectPaintMetrics } from './paintMetrics.ts'
 import { measureProcessCpu } from './processCpu.ts'
-import { closeOcr, launchZed, waitForIdle } from './zed.ts'
+import { closeOcr, launchNative, nativeEditors, waitForIdle } from './zed.ts'
 import { parseArgs } from 'node:util'
 const { values } = parseArgs({ options: { repeats: { type: 'string', default: '5' }, editor: { type: 'string' }, mode: { type: 'string' } } })
 const repeats = Number(values.repeats)
@@ -25,19 +25,19 @@ for (const { expectedPath } of queries) {
   if (!fixturePaths.some(path => path.toLowerCase().endsWith(expectedPath.toLowerCase()))) throw new Error(`Missing expected fixture path ${expectedPath}`)
 }
 await mkdir('results', { recursive: true })
-// Zed has no DOM or V8 inspector: it supports screen-observed latency and process CPU only.
-const modesFor = (id: string) => id === 'zed' ? ['latency', 'cpu'] : modes
+// Native editors (Zed, RSCode) have no DOM or V8 inspector: they support screen-observed latency and process CPU only.
+const modesFor = (id: string) => nativeEditors.has(id) ? ['latency', 'cpu'] : modes
 // Repeating the identical query can be served without searching again (Theia
 // completes it without running ripgrep), so the CPU pass warms up with the other query.
 const firstSearch = (mode: string, query: string, expectedPath: string) => mode === 'cpu' ? queries.find(item => item.query !== query)! : { query, expectedPath }
-const runZedTrial = async (editor: Editor, mode: string, key: string, query: string, expectedPath: string, trial: any) => {
-  const app = await launchZed(editor, `results/${key}.log`)
+const runNativeTrial = async (editor: Editor, mode: string, key: string, query: string, expectedPath: string, trial: any) => {
+  const app = await launchNative(editor, `results/${key}.log`)
   try {
     trial.startup = { idleMilliseconds: app.readiness }
     const first = firstSearch(mode, query, expectedPath)
     trial.sample = await app.search(first.query, first.expectedPath)
     if (mode === 'cpu') {
-      trial.readiness = { editor: editor.id, idleMilliseconds: await waitForIdle(app.pid, 30000) }
+      trial.readiness = { editor: editor.id, idleMilliseconds: await waitForIdle(app.pid, 30000, 500, 5, 2, editor.name) }
       const measured = await measureProcessCpu(app.pid, editor.id, [app.executable], () => app.search(query, expectedPath))
       trial.cpuSample = measured.actionResult
       trial.processCpu = measured.cpu
@@ -60,8 +60,8 @@ for (let repeat = 0; repeat < repeats; repeat++) {
     const key = `${editor.id}-${mode}-${repeat}-${query}`
     const trial: any = { editor: editor.id, mode, repeat, query, expectedPath, status: 'failed' }
     let app: Awaited<ReturnType<typeof launch>> | undefined
-    if (editor.id === 'zed') {
-      try { await runZedTrial(editor, mode, key, query, expectedPath, trial) } catch (error) { trial.status = 'failed'; trial.error = String(error); console.error(key, error) }
+    if (nativeEditors.has(editor.id)) {
+      try { await runNativeTrial(editor, mode, key, query, expectedPath, trial) } catch (error) { trial.status = 'failed'; trial.error = String(error); console.error(key, error) }
       report.trials.push(trial)
       await writeFile('results/results.json', JSON.stringify(report, null, 2))
       console.log(key, trial.status)

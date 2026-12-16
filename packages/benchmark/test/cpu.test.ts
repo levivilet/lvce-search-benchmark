@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { classifyProcess, measureProcessCpu, parseStat, selectTree, summarizeProcessCpu, type ProcessStat, type TrackedProcess } from '../src/processCpu.ts'
-import { frameRuns, ocrMatches, pgm, substringDistance, verifyOcr } from '../src/zed.ts'
+import { caretChange, frameRuns, maskBoxes, nativeArgs, nativeEditors, ocrMatches, pgm, rscodeSettings, substringDistance, verifyOcr } from '../src/zed.ts'
 import { render, renderCpuBreakdown } from '../../report/src/render.ts'
 
 const stat = (pid: number, ppid: number, comm: string, ownTicks: number, childTicks = 0, startTicks = pid): ProcessStat => ({ pid, ppid, comm, startTicks, ownTicks, childTicks })
@@ -36,6 +36,21 @@ test('processes are classified into frontend, Node.js and native groups', () => 
   assert.deepEqual(classifyProcess(identity(['/usr/bin/rg', '--json'], { comm: 'rg', exe: '/usr/bin/rg', isApplication: false }), 'lvce'), { category: 'native-search', role: 'ripgrep' })
   assert.deepEqual(classifyProcess(identity(['/apps/zed-editor', '/workspace'], { comm: 'zed-editor', exe: '/apps/zed-editor' }), 'zed'), { category: 'native-editor', role: 'zed' })
   assert.deepEqual(classifyProcess(identity(['git', 'status'], { comm: 'git', exe: '/usr/bin/git', isApplication: false }), 'zed'), { category: 'other', role: 'git' })
+  assert.deepEqual(classifyProcess(identity(['/apps/rscode', '/workspace'], { comm: 'rscode', exe: '/apps/rscode' }), 'rscode'), { category: 'native-editor', role: 'rscode' })
+  assert.deepEqual(classifyProcess(identity(['/apps/bun', 'bootstrap-exthost.js'], { comm: 'bun', exe: '/apps/bun', isApplication: false }), 'rscode'), { category: 'node', role: 'bun extension host' })
+  assert.deepEqual(classifyProcess(identity(['/usr/bin/rg', '--json'], { comm: 'rg', exe: '/usr/bin/rg', isApplication: false }), 'rscode'), { category: 'native-search', role: 'ripgrep' })
+})
+
+test('RSCode launches natively with an isolated VS Code profile and no blinking editor cursor', () => {
+  assert.deepEqual([...nativeEditors].sort(), ['rscode', 'zed'])
+  const args = nativeArgs('rscode', '/tmp/root', '/workspace')
+  assert.equal(args.at(-1), '/workspace')
+  assert.equal(args[args.indexOf('--user-data-dir') + 1], '/tmp/root/profile')
+  assert.equal(args[args.indexOf('--extensions-dir') + 1], '/tmp/root/extensions')
+  assert(args.includes('--disable-extensions'))
+  assert.equal(rscodeSettings['editor.cursorBlinking'], 'solid')
+  assert.equal(rscodeSettings['git.enabled'], false)
+  assert.deepEqual(nativeArgs('zed', '/tmp/root', '/workspace'), ['--user-data-dir', '/tmp/root/profile', '/workspace'])
 })
 
 test('CPU summary subtracts baselines and attributes reaped child time to exited child categories', () => {
@@ -79,6 +94,28 @@ test('screen frame runs group consecutive identical frames', () => {
   const runs = frameRuns([{ time: 0, hash: 'a' }, { time: 16, hash: 'a' }, { time: 33, hash: 'b' }, { time: 50, hash: 'a' }])
   assert.deepEqual(runs.map(run => [run.hash, run.start, run.frames.length]), [['a', 0, 2], ['b', 33, 1], ['a', 50, 1]])
   assert.equal(pgm(Buffer.alloc(6), 3, 2).toString('latin1', 0, 11), 'P5\n3 2\n255\n')
+})
+
+test('a blinking input caret is detected and masked, other changes are not', () => {
+  const width = 20, height = 50
+  const base = Buffer.alloc(width * height, 10)
+  const withCaret = Buffer.from(base)
+  for (let y = 5; y <= 22; y++) withCaret[y * width + 7] = 200
+  const box = caretChange(base, withCaret, width)
+  assert.deepEqual(box, { x0: 7, y0: 5, x1: 7, y1: 22 })
+  assert(maskBoxes(base, [box!], width).equals(maskBoxes(withCaret, [box!], width)))
+  assert.equal(maskBoxes(base, [], width), base)
+  // A wide change (new result rows), a tiny dot and a tall line are not carets.
+  const wide = Buffer.from(base); wide.fill(200, 3 * width, 3 * width + 10)
+  assert.equal(caretChange(base, wide, width), undefined)
+  const dot = Buffer.from(base); dot[3 * width + 3] = 200
+  assert.equal(caretChange(base, dot, width), undefined)
+  const tall = Buffer.from(base); for (let y = 0; y < 45; y++) tall[y * width + 2] = 200
+  assert.equal(caretChange(base, tall, width), undefined)
+  assert.equal(caretChange(base, Buffer.from(base), width), undefined)
+  // A caret plus any other change is a real screen change.
+  const caretAndRow = Buffer.from(withCaret); caretAndRow[40 * width + 15] = 200
+  assert.equal(caretChange(base, caretAndRow, width), undefined)
 })
 
 test('OCR verification tolerates single-glyph errors but requires the expected file header', () => {
