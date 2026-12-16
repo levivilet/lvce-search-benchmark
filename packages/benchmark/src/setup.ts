@@ -5,9 +5,9 @@ import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 try { execFileSync('rg', ['--version'], { stdio: 'pipe' }) } catch { throw new Error('Install ripgrep (rg) before running the desktop benchmark; LVCE uses it for file search') }
-// Zed has no inspector: it is driven on a private Xvfb display through X11 input and captured frames.
+// Native editors (Zed, RSCode) have no inspector: they are driven on a private Xvfb display through X11 input and captured frames.
 for (const [tool, args] of [['Xvfb', ['-help']], ['xdotool', ['version']], ['xclip', ['-version']], ['ffmpeg', ['-version']]] as const) {
-  try { execFileSync(tool, args, { stdio: 'pipe' }) } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`Install ${tool} before running the Zed benchmark`) }
+  try { execFileSync(tool, args, { stdio: 'pipe' }) } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`Install ${tool} before running the native-editor (Zed, RSCode) benchmark`) }
 }
 
 await mkdir('.tmp/apps', { recursive: true })

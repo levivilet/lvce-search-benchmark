@@ -1,9 +1,9 @@
 import { spawn, execFile, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import Tesseract from 'tesseract.js'
@@ -11,9 +11,9 @@ import type { Editor } from './launch.ts'
 import { scanTree } from './processCpu.ts'
 import type { SearchResultSample } from './adapters.ts'
 
-// Zed is a native GPUI application without a DOM or inspector, so its search is
-// driven through X11 input and observed from captured screen frames. A private
-// Xvfb display isolates its input focus, clipboard and pixels from other runs.
+// Zed and RSCode are native GPUI applications without a DOM or inspector, so their
+// search is driven through X11 input and observed from captured screen frames. A
+// private Xvfb display isolates input focus, clipboard and pixels from other runs.
 
 const execFileAsync = promisify(execFile)
 const require = createRequire(import.meta.url)
@@ -36,7 +36,62 @@ export const zedSettings = {
   project_panel: { starts_open: false },
 }
 
-export interface Frame { time: number; hash: string }
+// RSCode is a Rust/GPUI port of VS Code: it reads VS Code user settings from
+// <user-data-dir>/User/settings.json. Its built-in Git extension would otherwise
+// scan the fixture repository in the background while CPU is measured.
+export const rscodeSettings = {
+  'telemetry.telemetryLevel': 'off',
+  'update.mode': 'none',
+  'extensions.autoCheckUpdates': false,
+  'extensions.autoUpdate': false,
+  'security.workspace.trust.enabled': false,
+  'workbench.startupEditor': 'none',
+  'editor.cursorBlinking': 'solid',
+  'chat.disableAIFeatures': true,
+  'git.enabled': false,
+  // The fixture's .vscode/extensions.json would otherwise raise a notification toast.
+  'extensions.ignoreRecommendations': true,
+}
+
+// `isolateHome`: RSCode also writes shared state below $HOME (~/.vscode-gpui-shared), so it gets a temporary HOME.
+interface NativeProfile { settingsPath: string; settings: object; args: (root: string, workspace: string) => string[]; logPath: string; isolateHome?: boolean }
+const nativeProfiles: Record<string, NativeProfile> = {
+  // With --user-data-dir, Zed reads settings from <dir>/config instead of XDG_CONFIG_HOME.
+  zed: { settingsPath: 'profile/config/settings.json', settings: zedSettings, args: (root, workspace) => ['--user-data-dir', `${root}/profile`, workspace], logPath: 'profile/logs/Zed.log' },
+  rscode: { settingsPath: 'profile/User/settings.json', settings: rscodeSettings, args: (root, workspace) => ['--user-data-dir', `${root}/profile`, '--extensions-dir', `${root}/extensions`, '--disable-extensions', '--skip-welcome', '--skip-release-notes', '--new-window', workspace], logPath: 'profile/logs', isolateHome: true },
+}
+export const nativeEditors = new Set(Object.keys(nativeProfiles))
+export const nativeArgs = (id: string, root: string, workspace: string) => nativeProfiles[id].args(root, workspace)
+
+export interface Frame { time: number; hash: string; raw?: string }
+export interface CaretBox { x0: number; y0: number; x1: number; y1: number }
+
+// Some text-input carets blink regardless of settings (RSCode's Search view input
+// toggles a 1 px bar every 500 ms). Returns the changed box when two frames differ
+// only by such a thin vertical bar; any other difference returns undefined.
+export function caretChange(a: Buffer, b: Buffer, width = screen.width): CaretBox | undefined {
+  let x0 = Infinity, y0 = Infinity, x1 = -1, y1 = -1
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] === b[i]) continue
+    const x = i % width, y = (i - x) / width
+    if (x < x0) x0 = x
+    if (x > x1) x1 = x
+    if (y < y0) y0 = y
+    if (y > y1) y1 = y
+    if (x1 - x0 > 2 || y1 - y0 > 40) return undefined
+  }
+  return x1 >= 0 && y1 - y0 >= 6 ? { x0, y0, x1, y1 } : undefined
+}
+
+export function maskBoxes(pixels: Buffer, boxes: CaretBox[], width = screen.width): Buffer {
+  if (!boxes.length) return pixels
+  const masked = Buffer.from(pixels)
+  for (const box of boxes) for (let y = box.y0; y <= box.y1; y++) masked.fill(0, y * width + box.x0, y * width + box.x1 + 1)
+  return masked
+}
+
+const containsBox = (outer: CaretBox, inner: CaretBox) => outer.x0 <= inner.x0 && outer.y0 <= inner.y0 && outer.x1 >= inner.x1 && outer.y1 >= inner.y1
+const sha1 = (pixels: Buffer) => createHash('sha1').update(pixels).digest('hex')
 export interface FrameRun { hash: string; start: number; frames: Frame[] }
 
 export function frameRuns(frames: Frame[]): FrameRun[] {
@@ -90,9 +145,16 @@ export async function closeOcr() {
   await (await worker)?.terminate()
 }
 
+// Frames are grouped by a canonical hash: the pixels with every learned blinking-caret
+// box masked, so the caret phase never decides a screen state. A caret box is learned
+// when consecutive frames differ only by a thin vertical bar (see caretChange).
 class FrameRecorder {
   frames: Frame[] = []
   states = new Map<string, Buffer>()
+  carets: CaretBox[] = []
+  private raw = new Map<string, Buffer>()
+  private canonical = new Map<string, string>()
+  private previous: { raw: string; pixels: Buffer } | undefined
   private process: ChildProcess
   private pending: Buffer = Buffer.alloc(0)
   private error: Error | undefined
@@ -109,14 +171,33 @@ class FrameRecorder {
       while (this.pending.length >= size) {
         const pixels = this.pending.subarray(0, size)
         this.pending = this.pending.subarray(size)
-        const hash = createHash('sha1').update(pixels).digest('hex')
-        if (!this.states.has(hash)) {
-          if (this.states.size > 500) { this.error = new Error('Screen never settled: more than 500 distinct frames'); continue }
-          this.states.set(hash, Buffer.from(pixels))
+        const raw = sha1(pixels)
+        let stored = this.raw.get(raw)
+        if (!stored) {
+          if (this.raw.size > 500) { this.error = new Error('Screen never settled: more than 500 distinct frames'); continue }
+          stored = Buffer.from(pixels)
+          this.raw.set(raw, stored)
         }
-        this.frames.push({ time, hash })
+        if (this.previous && this.previous.raw !== raw) {
+          const caret = caretChange(this.previous.pixels, stored)
+          if (caret && !this.carets.some(box => containsBox(box, caret))) { this.carets.push(caret); this.rehash() }
+        }
+        this.frames.push({ time, hash: this.canonical.get(raw) ?? this.canonicalize(raw, stored), raw })
+        this.previous = { raw, pixels: stored }
       }
     })
+  }
+  private canonicalize(raw: string, pixels: Buffer) {
+    const hash = sha1(maskBoxes(pixels, this.carets))
+    this.canonical.set(raw, hash)
+    if (!this.states.has(hash)) this.states.set(hash, pixels)
+    return hash
+  }
+  private rehash() {
+    this.canonical.clear()
+    this.states.clear()
+    for (const [raw, pixels] of this.raw) this.canonicalize(raw, pixels)
+    for (const frame of this.frames) frame.hash = this.canonical.get(frame.raw!)!
   }
   check() { if (this.error) throw this.error }
   async firstFrame(timeoutMs = 10000) {
@@ -177,31 +258,41 @@ async function treeTicks(pid: number) {
 }
 
 // Startup readiness: the window is mapped and the worktree scan has gone quiet.
-export async function waitForIdle(pid: number, timeoutMs: number, windowMs = 500, maxTicksPerWindow = 5, windows = 2) {
+export async function waitForIdle(pid: number, timeoutMs: number, windowMs = 500, maxTicksPerWindow = 5, windows = 2, name = 'Editor') {
   const started = performance.now()
   let quiet = 0
   let previous = await treeTicks(pid)
   while (performance.now() - started < timeoutMs) {
     await delay(windowMs)
     const current = await treeTicks(pid)
-    if (current === 0) throw new Error('Zed exited while waiting for idle')
+    if (current === 0) throw new Error(`${name} exited while waiting for idle`)
     quiet = current - previous <= maxTicksPerWindow ? quiet + 1 : 0
     previous = current
     if (quiet >= windows) return performance.now() - started
   }
-  throw new Error(`Zed did not become idle within ${timeoutMs} ms`)
+  throw new Error(`${name} did not become idle within ${timeoutMs} ms`)
 }
 
-export async function launchZed(editor: Editor, logPath: string, startupTimeout = 120000) {
-  const root = await mkdtemp(`${tmpdir()}/search-benchmark-zed-`)
+// Concatenate every log file below a profile log path (a file or a directory tree).
+async function readLogs(path: string): Promise<string> {
+  const entries = await readdir(path, { withFileTypes: true, recursive: true }).catch(() => undefined)
+  if (!entries) return readFile(path, 'utf8').catch(() => '')
+  const files = entries.filter(entry => entry.isFile()).map(entry => `${entry.parentPath}/${entry.name}`).sort()
+  return (await Promise.all(files.map(async file => `### ${file.slice(path.length + 1)}\n${await readFile(file, 'utf8').catch(() => '')}`))).join('\n')
+}
+
+export async function launchNative(editor: Editor, logPath: string, startupTimeout = 120000) {
+  const profile = nativeProfiles[editor.id]
+  if (!profile) throw new Error(`No native adapter for ${editor.id}`)
+  const root = await mkdtemp(`${tmpdir()}/search-benchmark-${editor.id}-`)
   const env: NodeJS.ProcessEnv = { ...process.env, ZED_ALLOW_EMULATED_GPU: '1' }
   for (const name of ['CONFIG', 'DATA', 'CACHE', 'STATE']) {
     env[`XDG_${name}_HOME`] = `${root}/${name}`
     await mkdir(`${root}/${name}`)
   }
-  // With --user-data-dir, Zed reads settings from <dir>/config instead of XDG_CONFIG_HOME.
-  await mkdir(`${root}/profile/config`, { recursive: true })
-  await writeFile(`${root}/profile/config/settings.json`, JSON.stringify(zedSettings, null, 2))
+  if (profile.isolateHome) env.HOME = root
+  await mkdir(dirname(`${root}/${profile.settingsPath}`), { recursive: true })
+  await writeFile(`${root}/${profile.settingsPath}`, JSON.stringify(profile.settings, null, 2))
   const executable = resolve(`.tmp/apps/${editor.id}/${editor.binary}`)
   const workspace = resolve('.tmp/fixture')
   let xvfb: Awaited<ReturnType<typeof startXvfb>> | undefined
@@ -221,8 +312,8 @@ export async function launchZed(editor: Editor, logPath: string, startupTimeout 
       await exited
     }
     if (xvfb?.process.pid) { try { process.kill(-xvfb.process.pid, 'SIGKILL') } catch { /* Already stopped. */ } }
-    const zedLog = await readFile(`${root}/profile/logs/Zed.log`, 'utf8').catch(() => '')
-    try { await writeFile(logPath, `${output}\n--- Zed.log ---\n${zedLog}`) } finally { await rm(root, { recursive: true, force: true }) }
+    const editorLog = await readLogs(`${root}/${profile.logPath}`)
+    try { await writeFile(logPath, `${output}\n--- ${profile.logPath} ---\n${editorLog}`) } finally { await rm(root, { recursive: true, force: true }) }
   }
   const interrupted = () => { void close().finally(() => process.exit(130)) }
   process.once('SIGINT', interrupted)
@@ -232,13 +323,13 @@ export async function launchZed(editor: Editor, logPath: string, startupTimeout 
     const display = xvfb.display
     env.DISPLAY = display
     const x = (command: string, args: string[]) => execFileAsync(command, args, { env: { ...process.env, DISPLAY: display }, timeout: 15000 })
-    child = spawn(executable, ['--user-data-dir', `${root}/profile`, workspace], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+    child = spawn(executable, profile.args(root, workspace), { env, stdio: ['ignore', 'pipe', 'pipe'] })
     child.stdout!.on('data', data => { output += data })
     child.stderr!.on('data', data => { output += data })
     const pid = child.pid!
-    const { stdout } = await x('xdotool', ['search', '--sync', '--onlyvisible', '--pid', String(pid)]).catch(error => { throw new Error(`Zed window did not appear: ${String(error)}; ${output.slice(-1000)}`) })
+    const { stdout } = await x('xdotool', ['search', '--sync', '--onlyvisible', '--pid', String(pid)]).catch(error => { throw new Error(`${editor.name} window did not appear: ${String(error)}; ${output.slice(-1000)}`) })
     const windowId = stdout.trim().split('\n')[0]
-    const readiness = await waitForIdle(pid, startupTimeout)
+    const readiness = await waitForIdle(pid, startupTimeout, 500, 5, 2, editor.name)
     await x('xdotool', ['windowfocus', '--sync', windowId])
     const key = async (...keys: string[]) => { await x('xdotool', ['key', '--clearmodifiers', ...keys]) }
     const setClipboard = async (text: string) => {
@@ -250,8 +341,8 @@ export async function launchZed(editor: Editor, logPath: string, startupTimeout 
       await delay(100)
     }
     const screenshot = async (path: string) => { await execFileAsync('ffmpeg', ['-nostdin', '-loglevel', 'error', '-y', '-f', 'x11grab', '-draw_mouse', '0', '-video_size', `${screen.width}x${screen.height}`, '-i', display, '-frames:v', '1', path]) }
-    const search = async (query: string, expectedPath: string, timeoutMs = 30000): Promise<SearchResultSample & { method: string; frames: number; ocrChecks: number; timeline: { atMs: number; frames: number }[] }> => {
-      if (child!.exitCode !== null) throw new Error('Zed exited before search')
+    const search = async (query: string, expectedPath: string, timeoutMs = 30000): Promise<SearchResultSample & { method: string; frames: number; ocrChecks: number; maskedCarets: CaretBox[]; timeline: { atMs: number; frames: number }[] }> => {
+      if (child!.exitCode !== null) throw new Error(`${editor.name} exited before search`)
       const recorder = new FrameRecorder(display)
       try {
         await recorder.firstFrame()
@@ -265,8 +356,8 @@ export async function launchZed(editor: Editor, logPath: string, startupTimeout 
         const ocrCache = new Map<string, string>()
         const deadline = inputAt + timeoutMs
         while (performance.now() < deadline) {
-          // Zed shows a busy icon beside the match count until the search ends,
-          // so the boundary is the first state after input that stays unchanged
+          // Zed shows a busy icon beside the match count and RSCode a progress bar
+          // until the search ends, so the boundary is the first state after input that stays unchanged
           // for a second and whose pixels show the query and expected file.
           // Latency is taken at that state's third frame, like the DOM adapters.
           const settled = await recorder.stable(1000, Math.max(1, deadline - performance.now()), inputAt)
@@ -275,7 +366,7 @@ export async function launchZed(editor: Editor, logPath: string, startupTimeout 
           const verified = verifyOcr(text, query, expectedPath)
           if (verified.ok && settled.frames.length >= stableFrames) {
             const timeline = frameRuns(recorder.frames.filter(frame => frame.time > inputAt && frame.time <= settled.frames[stableFrames - 1].time)).slice(-100).map(item => ({ atMs: Math.round((item.start - inputAt) * 10) / 10, frames: item.frames.length }))
-            return { query, milliseconds: settled.frames[stableFrames - 1].time - inputAt, resultText: verified.resultText!, rows: 0, method: 'x11-frames-ocr', frames: recorder.frames.length, ocrChecks: ocrCache.size, timeline }
+            return { query, milliseconds: settled.frames[stableFrames - 1].time - inputAt, resultText: verified.resultText!, rows: 0, method: 'x11-frames-ocr', frames: recorder.frames.length, ocrChecks: ocrCache.size, maskedCarets: recorder.carets, timeline }
           }
           if (settled.frames.at(-1)!.time - settled.start >= 3000) throw new Error(`Search completion timeout: settled screen does not show ${expectedPath}: ${JSON.stringify(text.slice(0, 1500))}`)
           await delay(200)
