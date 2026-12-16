@@ -1,81 +1,48 @@
 name: CI
+# DIAGNOSTIC BRANCH (not for merge): does installing RSCode's apt packages change
+# the Cursor profile-mode TextMateWorker membership race? Compare with/without.
 on:
   pull_request:
-  push:
-    branches: [main]
-  workflow_dispatch:
 permissions:
   contents: read
-concurrency:
-  group: search-benchmark-${{ github.ref }}
-  cancel-in-progress: false
 jobs:
-  check:
-    name: Check
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .nvmrc
-      - uses: actions/cache@v4
-        id: modules
-        with:
-          path: '**/node_modules'
-          key: modules-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json', '.nvmrc') }}
-      - run: npm ci
-        if: steps.modules.outputs.cache-hit != 'true'
-      - run: npm run type-check
-      - run: npm run lint
-      - run: npx playwright install --with-deps chromium
-      - run: npm test
-  benchmark:
-    name: Desktop search benchmark (six editors)
-    needs: check
+  cursor-profile:
+    name: Cursor profile (${{ matrix.variant }} #${{ matrix.replicate }})
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [baseline-apt, rscode-apt]
+        replicate: [1, 2]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
-      - uses: actions/cache@v4
-        id: modules
-        with:
-          path: '**/node_modules'
-          key: modules-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json', '.nvmrc') }}
       - run: npm ci
-        if: steps.modules.outputs.cache-hit != 'true'
-      - run: sudo apt-get update && sudo apt-get install -y xvfb ripgrep libgtk-3-0 libnss3 libasound2t64 libgbm1 xdotool xclip ffmpeg mesa-vulkan-drivers libvulkan1 libxkbcommon-x11-0 fonts-dejavu-core libwebkit2gtk-4.1-0
+      - name: Install system packages
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          extra=''
+          if [[ "$VARIANT" == rscode-apt ]]; then extra='fonts-dejavu-core libwebkit2gtk-4.1-0'; fi
+          sudo apt-get update && sudo apt-get install -y xvfb ripgrep libgtk-3-0 libnss3 libasound2t64 libgbm1 xdotool xclip ffmpeg mesa-vulkan-drivers libvulkan1 libxkbcommon-x11-0 $extra
+          dpkg -l fonts-dejavu-core libwebkit2gtk-4.1-0 2>&1 | tail -2 || true
       - uses: actions/cache@v4
         with:
           path: .tmp/apps
           key: editors-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('config/editors.lock.json') }}
       - run: npm run setup
-      - name: Benchmark all six editors
-        run: xvfb-run -a npm run benchmark -- --repeats ${{ github.event_name == 'pull_request' && '1' || '5' }}
-      - run: npm run report
+      - name: Cursor profile trials
+        continue-on-error: true
+        run: xvfb-run -a npm run benchmark -- --editor cursor --mode profile --repeats 10
+      - name: Summarize
+        if: always()
+        run: |
+          node -e "const r=require('./results/results.json'); const t=r.trials; const f=t.filter(x=>x.status!=='passed'); console.log('RESULT passed='+(t.length-f.length)+' failed='+f.length+' total='+t.length); for (const x of f) console.log('FAIL', x.repeat, x.query, String(x.error).slice(0,200))"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: search-benchmark-results
+          name: cursor-profile-${{ matrix.variant }}-${{ matrix.replicate }}
           path: results/
-      - uses: actions/upload-pages-artifact@v3
-        if: github.ref == 'refs/heads/main'
-        with:
-          path: site
-  deploy:
-    name: Deploy Pages
-    if: github.ref == 'refs/heads/main'
-    needs: benchmark
-    runs-on: ubuntu-24.04
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - uses: actions/deploy-pages@v4
-        id: deployment
